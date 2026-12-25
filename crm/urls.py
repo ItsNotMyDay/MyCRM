@@ -15,6 +15,7 @@ urlpatterns = [
     path('clients/<int:pk>/', views.client_detail, name='client_detail'),
     path('clients/<int:pk>/edit/', views.client_edit, name='client_edit'),
     path('clients/<int:pk>/call/qr/', views.call_qr, name='call_qr'),
+    path('files/<str:kind>/<int:pk>/', views.protected_media, name='protected_media'),
     path('clients/<int:pk>/start_call/', views.start_client_call, name='client_start_call'),
 
     # Поллинг диалога Telegram

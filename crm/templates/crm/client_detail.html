@@ -404,7 +404,7 @@
                         </small>
                       </div>
                       <div class="mt-2">
-                        {{ email.body|safe }}
+                        {{ email.safe_body|safe }}
                       </div>
                     </li>
                   {% endfor %}
@@ -442,7 +442,7 @@
 
                         {% if c.recording %}
                           <div class="mt-1">
-                            <a href="{{ c.recording.url }}" target="_blank">
+                            <a href="{% url 'crm:protected_media' kind='call' pk=c.id %}" target="_blank"">
                               Скачать запись звонка
                             </a>
                           </div>

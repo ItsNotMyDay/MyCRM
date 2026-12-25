@@ -84,13 +84,13 @@
                     Вы • {{ m.created_at|date:"d.m.Y H:i" }}
                   </div>
                   <div class="im-message-text">
-                    {{ m.text|safe }}
+                    {{ m.safe_text|safe }}
                   </div>
                   {% if m.attachments.all %}
                     <div class="mt-2 small">
                       {% for a in m.attachments.all %}
                         <div>
-                          <a href="{{ a.file.url }}" class="link-light" download>
+                          <a href="{% url 'crm:protected_media' kind='internal' pk=a.id %}" class="link-light" download>
                             📎 {{ a.original_name|default:a.file.name }}
                           </a>
                         </div>
@@ -106,13 +106,13 @@
                     {{ m.sender.get_full_name|default:m.sender.username }} • {{ m.created_at|date:"d.m.Y H:i" }}
                   </div>
                   <div class="im-message-text">
-                    {{ m.text|safe }}
+                    {{ m.safe_text|safe }}
                   </div>
                   {% if m.attachments.all %}
                     <div class="mt-2 small">
                       {% for a in m.attachments.all %}
                         <div>
-                          <a href="{{ a.file.url }}" download>
+                          <a href="{% url 'crm:protected_media' kind='internal' pk=a.id %}" download>
                             📎 {{ a.original_name|default:a.file.name }}
                           </a>
                         </div>

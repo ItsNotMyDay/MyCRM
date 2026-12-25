@@ -1,42 +1,37 @@
 import asyncio
+import logging
 
-from django.core.management.base import BaseCommand
 from django.conf import settings
+from django.core.management.base import BaseCommand
 
 from telegram import Update
 from telegram.ext import (
     ApplicationBuilder,
-    MessageHandler,
     CommandHandler,
     ContextTypes,
+    MessageHandler,
     filters,
 )
 from telegram.request import HTTPXRequest
 
-from crm.telegram_handler import handle_telegram_message
+from crm.telegram_handler import handle_telegram_payload
+
+logger = logging.getLogger(__name__)
 
 
 class Command(BaseCommand):
-    help = "Запускает Telegram-бота (long polling) для приёма сообщений от клиентов"
+    help = "Запускает Telegram-бота для приёма текстовых сообщений клиентов"
 
     def handle(self, *args, **options):
-        # Создаём event loop по умолчанию для текущего потока
-        try:
-            asyncio.get_event_loop()
-        except RuntimeError:
-            asyncio.set_event_loop(asyncio.new_event_loop())
-
-        bot_token = getattr(settings, "TELEGRAM_BOT_TOKEN", None)
+        bot_token = settings.TELEGRAM_BOT_TOKEN
         if not bot_token:
-            self.stderr.write(self.style.ERROR("TELEGRAM_BOT_TOKEN не указан в settings.py"))
+            self.stderr.write(self.style.ERROR("Не задан TELEGRAM_BOT_TOKEN."))
             return
 
-        proxy_url = getattr(settings, "TELEGRAM_PROXY_URL", None)
-
+        proxy_url = settings.TELEGRAM_PROXY_URL
         if proxy_url:
-            self.stdout.write(
-                self.style.WARNING(f"Telegram-бот будет использовать SOCKS5-прокси: {proxy_url}")
-            )
+            # Do not log the proxy URL: it may contain a username and password.
+            self.stdout.write(self.style.WARNING("Для Telegram настроен SOCKS-прокси."))
             request = HTTPXRequest(
                 proxy=proxy_url,
                 connect_timeout=10.0,
@@ -44,48 +39,45 @@ class Command(BaseCommand):
                 http_version="1.1",
             )
         else:
-            self.stdout.write(
-                self.style.WARNING(
-                    "TELEGRAM_PROXY_URL не указан, бот будет пытаться работать без прокси."
-                )
-            )
             request = HTTPXRequest(
                 connect_timeout=10.0,
                 read_timeout=30.0,
                 http_version="1.1",
             )
 
-        application = (
-            ApplicationBuilder()
-            .token(bot_token)
-            .request(request)
-            .build()
-        )
+        application = ApplicationBuilder().token(bot_token).request(request).build()
 
-        # /start
         async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-            print("[Telegram] /start update:", update.to_dict())
-            if update.message:
-                await update.message.reply_text(
+            if update.effective_message:
+                await update.effective_message.reply_text(
                     "Здравствуйте! Это бот CRM. Ваши сообщения видит менеджер."
                 )
 
-        # Текстовые сообщения от клиента
         async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-            print("[Telegram] message update:", update.to_dict())
+            telegram_user = update.effective_user
+            telegram_chat = update.effective_chat
+            telegram_message = update.effective_message
+
+            if not telegram_user or not telegram_chat or not telegram_message:
+                return
+            if not telegram_message.text:
+                return
+
             try:
-                handle_telegram_message(update.to_dict())
-            except Exception as e:
-                print(f"[Telegram] Ошибка обработки сообщения: {e}")
+                await asyncio.to_thread(
+                    handle_telegram_payload,
+                    username=telegram_user.username,
+                    text=telegram_message.text,
+                    chat_id=telegram_chat.id,
+                )
+            except Exception:
+                # Do not log Telegram updates or message contents.
+                logger.exception("Не удалось обработать входящее сообщение Telegram.")
 
         application.add_handler(CommandHandler("start", start_handler))
         application.add_handler(
             MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler)
         )
 
-        self.stdout.write(self.style.SUCCESS("Запуск Telegram-бота (long polling)..."))
-
-        # Библиотека сама управляет своим циклом и long polling
-        application.run_polling(
-            allowed_updates=Update.ALL_TYPES,
-        )
+        self.stdout.write(self.style.SUCCESS("Запуск Telegram-бота..."))
+        application.run_polling(allowed_updates=Update.ALL_TYPES)

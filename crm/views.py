@@ -7,7 +7,7 @@ from django.contrib.auth import get_user_model
 from django.contrib import messages
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
-from django.http import JsonResponse, HttpResponseBadRequest, HttpResponse
+from django.http import JsonResponse, HttpResponseBadRequest, HttpResponse, FileResponse, Http404
 from django.template.loader import render_to_string
 from django.views.decorators.http import require_GET
 from django.utils.html import strip_tags
@@ -28,6 +28,8 @@ from .models import (
 from .forms import ClientForm
 
 import io
+import hmac
+from pathlib import Path
 try:
     import qrcode
 except ImportError:
@@ -41,8 +43,18 @@ from django.views.decorators.csrf import csrf_exempt
 from django.contrib.admin.views.decorators import staff_member_required
 
 from .telegram_handler import handle_telegram_payload
+from .security import sanitize_rich_text
 
 User = get_user_model()
+
+
+def clients_visible_to(user):
+    """Return only clients the current user is allowed to access."""
+    if user.is_superuser:
+        return Client.objects.all()
+    return Client.objects.filter(responsible=user)
+
+
 
 BUYER_PIPELINE = [
     ('B_COLD', 'Холодный контакт'),
@@ -81,10 +93,31 @@ def telegram_incoming(request):
     """
     import json
 
+    expected_secret = settings.TELEGRAM_WEBHOOK_SECRET
+    supplied_secret = request.headers.get("X-CRM-Webhook-Secret", "")
+    if not expected_secret:
+        return JsonResponse({"status": "error", "error": "webhook_not_configured"}, status=503)
+    if not supplied_secret or not hmac.compare_digest(
+        supplied_secret.encode("utf-8"),
+        expected_secret.encode("utf-8"),
+    ):
+        return JsonResponse({"status": "error", "error": "unauthorized"}, status=403)
+
     try:
-        payload = json.loads(request.body.decode('utf-8'))
-    except Exception:
+        content_length = int(request.META.get("CONTENT_LENGTH") or "0")
+    except ValueError:
+        return JsonResponse({"status": "error", "error": "invalid_content_length"}, status=400)
+    if content_length > 65536:
+        return JsonResponse({"status": "error", "error": "payload_too_large"}, status=413)
+    if request.content_type != "application/json":
+        return JsonResponse({"status": "error", "error": "expected_json"}, status=415)
+
+    try:
+        payload = json.loads(request.body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
         return JsonResponse({"status": "error", "error": "invalid_json"}, status=400)
+    if not isinstance(payload, dict):
+        return JsonResponse({"status": "error", "error": "invalid_payload"}, status=400)
 
     username = payload.get("username")
     text = payload.get("text")
@@ -113,14 +146,6 @@ def telegram_incoming(request):
             "message_id": msg.id,
         }
     )
-
-
-def debug_settings(request):
-    return JsonResponse({
-        "DEBUG": settings.DEBUG,
-        "ALLOWED_HOSTS": settings.ALLOWED_HOSTS,
-        "CSRF_TRUSTED_ORIGINS": getattr(settings, "CSRF_TRUSTED_ORIGINS", []),
-    })
 
 
 def _normalize_contact(value: str) -> str:
@@ -286,7 +311,7 @@ def client_list(request):
 
 @login_required
 def start_client_call(request, pk):
-    client = get_object_or_404(Client, pk=pk)
+    client = get_object_or_404(clients_visible_to(request.user), pk=pk)
 
     dialed_number = (request.GET.get('number') or client.phone or '').strip()
 
@@ -314,7 +339,7 @@ def start_client_call(request, pk):
 
 @login_required
 def client_detail(request, pk):
-    client = get_object_or_404(Client, pk=pk)
+    client = get_object_or_404(clients_visible_to(request.user), pk=pk)
 
     notif_client_id = request.GET.get('notif_client')
     if notif_client_id and str(client.id) == str(notif_client_id):
@@ -502,7 +527,8 @@ def client_detail(request, pk):
             else:
                 html_body = email_body
 
-            text_body = strip_tags(html_body)
+            html_body = sanitize_rich_text(html_body)
+        text_body = strip_tags(html_body)
 
             attachments = request.FILES.getlist('attachments')
 
@@ -922,6 +948,8 @@ def client_detail(request, pk):
 
     dialog_messages = ClientMessage.objects.filter(client=client).order_by('created_at')
     emails = ClientEmail.objects.filter(client=client).order_by('-received_at')
+    for email_record in emails:
+        email_record.safe_body = sanitize_rich_text(email_record.body)
     calls = CallLog.objects.filter(client=client).select_related('user').order_by('-created_at')[:10]
 
     active_call = CallLog.objects.filter(
@@ -960,7 +988,7 @@ def client_detail(request, pk):
 
 @login_required
 def note_toggle_pin(request, pk, note_id):
-    client = get_object_or_404(Client, pk=pk)
+    client = get_object_or_404(clients_visible_to(request.user), pk=pk)
     note = get_object_or_404(
         ClientNote,
         pk=note_id,
@@ -989,7 +1017,7 @@ def note_toggle_pin(request, pk, note_id):
 
 @login_required
 def note_delete(request, pk, note_id):
-    client = get_object_or_404(Client, pk=pk)
+    client = get_object_or_404(clients_visible_to(request.user), pk=pk)
     note = get_object_or_404(
         ClientNote,
         pk=note_id,
@@ -1020,7 +1048,7 @@ def note_delete(request, pk, note_id):
 
 @login_required
 def note_edit(request, pk, note_id):
-    client = get_object_or_404(Client, pk=pk)
+    client = get_object_or_404(clients_visible_to(request.user), pk=pk)
     note = get_object_or_404(
         ClientNote,
         pk=note_id,
@@ -1157,7 +1185,7 @@ def client_create(request):
 
 @login_required
 def client_edit(request, pk):
-    client = get_object_or_404(Client, pk=pk)
+    client = get_object_or_404(clients_visible_to(request.user), pk=pk)
 
     if not request.user.is_superuser and client.responsible != request.user:
         messages.error(request, "У вас нет прав редактировать этого клиента.")
@@ -1489,6 +1517,7 @@ def bulk_mail(request):
         else:
             html_body = body
 
+        html_body = sanitize_rich_text(html_body)
         text_body = strip_tags(html_body)
 
         allowed_clients = clients_qs.filter(id__in=selected_client_ids).select_related('responsible')
@@ -1677,7 +1706,7 @@ def notifications_mark_read(request):
 
 @login_required
 def call_qr(request, pk):
-    client = get_object_or_404(Client, pk=pk)
+    client = get_object_or_404(clients_visible_to(request.user), pk=pk)
 
     active_call = CallLog.objects.filter(
         client=client,
@@ -1714,6 +1743,38 @@ def call_qr(request, pk):
     buf.seek(0)
 
     return HttpResponse(buf.getvalue(), content_type='image/png')
+
+@login_required
+def protected_media(request, kind, pk):
+    """Serve CRM uploads only to authenticated users with access to the parent record."""
+    if kind == "call":
+        call = get_object_or_404(CallLog.objects.select_related("client"), pk=pk)
+        if not request.user.is_superuser and call.client.responsible_id != request.user.id:
+            raise Http404
+        stored_file = call.recording
+    elif kind == "internal":
+        attachment = get_object_or_404(
+            InternalAttachment.objects.select_related("message"),
+            pk=pk,
+        )
+        message = attachment.message
+        if request.user.id not in {message.sender_id, message.recipient_id}:
+            raise Http404
+        stored_file = attachment.file
+    else:
+        raise Http404
+
+    if not stored_file:
+        raise Http404
+    try:
+        return FileResponse(
+            stored_file.open("rb"),
+            as_attachment=True,
+            filename=Path(stored_file.name).name,
+        )
+    except (FileNotFoundError, OSError, ValueError):
+        raise Http404
+
 
 
 @login_required
@@ -1885,7 +1946,7 @@ def client_messages_poll(request, pk):
     """
     Возвращает новые сообщения диалога Telegram для клиента после last_id.
     """
-    client = get_object_or_404(Client, pk=pk)
+    client = get_object_or_404(clients_visible_to(request.user), pk=pk)
     if not request.user.is_superuser and client.responsible != request.user:
         return JsonResponse({"messages": []})
 
@@ -1920,7 +1981,7 @@ def client_emails_poll(request, pk):
     Возвращает новые письма клиента после last_id в JSON.
     Используется для "живого" обновления списка писем.
     """
-    client = get_object_or_404(Client, pk=pk)
+    client = get_object_or_404(clients_visible_to(request.user), pk=pk)
     if not request.user.is_superuser and client.responsible != request.user:
         return JsonResponse({"emails": []})
 
@@ -1943,7 +2004,7 @@ def client_emails_poll(request, pk):
             "subject": e.subject or "(без темы)",
             "from_address": e.from_address,
             "received_at": timezone.localtime(e.received_at).strftime("%d.%m.%Y %H:%M"),
-            "body": e.body,
+            "body": sanitize_rich_text(e.body),
         })
 
     return JsonResponse({"emails": emails_data})
@@ -1978,7 +2039,7 @@ def internal_messages(request):
         message = InternalMessage.objects.create(
             sender=user,
             recipient=selected_user,
-            text=html_text or '',
+            text=sanitize_rich_text(html_text),
         )
 
         for f in files:
@@ -2012,6 +2073,9 @@ def internal_messages(request):
             .prefetch_related('attachments')
             .order_by('created_at')
         )
+
+        for dialogue_message in dialogue_messages:
+            dialogue_message.safe_text = sanitize_rich_text(dialogue_message.text)
 
         # Помечаем входящие как прочитанные
         InternalMessage.objects.filter(
