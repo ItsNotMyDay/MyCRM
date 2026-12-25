@@ -1,4 +1,4 @@
-import bleach
+import nh3
 
 ALLOWED_TAGS = {
     "a", "abbr", "b", "blockquote", "br", "code", "div", "em",
@@ -6,19 +6,21 @@ ALLOWED_TAGS = {
     "s", "strong", "sub", "sup", "table", "tbody", "td", "th",
     "thead", "tr", "u", "ul",
 }
-ALLOWED_ATTRIBUTES = {"a": ["href", "title"], "abbr": ["title"]}
-ALLOWED_PROTOCOLS = {"http", "https", "mailto"}
+ALLOWED_ATTRIBUTES = {"a": {"href", "title"}, "abbr": {"title"}}
+ALLOWED_URL_SCHEMES = {"http", "https", "mailto"}
 
 
 def sanitize_rich_text(value: str | None) -> str:
     """Return a safe HTML subset suitable for rendering in authenticated CRM pages."""
     if not value:
         return ""
-    return bleach.clean(
+    return nh3.clean(
         value,
         tags=ALLOWED_TAGS,
         attributes=ALLOWED_ATTRIBUTES,
-        protocols=ALLOWED_PROTOCOLS,
-        strip=True,
+        url_schemes=ALLOWED_URL_SCHEMES,
+        url_relative="deny",
+        clean_content_tags={"script", "style", "iframe", "object", "svg", "math"},
         strip_comments=True,
+        link_rel="noopener noreferrer",
     )

@@ -3,14 +3,14 @@ anyio==4.13.0
 APScheduler==3.10.4
 asgiref==3.11.1
 beautifulsoup4==4.14.3
-bleach==6.2.0
+nh3==0.3.8
 cachetools==5.5.2
 certifi==2026.4.22
 cffi==2.0.0
 charset-normalizer==3.4.7
 colorama==0.4.6
 cryptography==48.0.0
-Django==5.2.14
+Django==5.2.20
 gunicorn==26.0.0
 h11==0.16.0
 h2==4.3.0
