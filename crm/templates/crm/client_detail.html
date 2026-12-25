@@ -442,7 +442,7 @@
 
                         {% if c.recording %}
                           <div class="mt-1">
-                            <a href="{% url 'crm:protected_media' kind='call' pk=c.id %}" target="_blank"">
+                            <a href="{% url 'crm:protected_media' kind='call' pk=c.id %}" target="_blank" rel="noopener noreferrer">
                               Скачать запись звонка
                             </a>
                           </div>
